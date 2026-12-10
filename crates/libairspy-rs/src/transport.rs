@@ -18,6 +18,7 @@
 
 use core::time::Duration;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use nusb::MaybeFuture as _;
 use nusb::transfer::{Bulk, ControlIn, ControlOut, ControlType, In, Recipient, TransferError};
@@ -297,8 +298,8 @@ fn run_bulk_stream_impl(
         let Some(c) = ep.wait_next_complete(EVENT_TIMEOUT) else {
             continue;
         };
-        // Stopping: `stop_rx` switches the receiver off with transfers in flight, and the one that
-        // ends meanwhile is no transient error (each close said "tolerated 1" without this).
+        // The completion can race a stop request. Do not resubmit it or
+        // count its status as a transient stream error.
         if !shared.running() {
             break;
         }
@@ -316,10 +317,14 @@ fn run_bulk_stream_impl(
     // Endpoint drops. Cancelled completions in this drain phase are
     // expected and deliberately NOT counted as transient errors.
     ep.cancel_all();
+    let deadline = Instant::now() + Duration::from_secs(1);
     while ep.pending() > 0 {
-        if ep.wait_next_complete(EVENT_TIMEOUT).is_none() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            log::warn!("airspy: {} cancelled USB transfers did not finish before shutdown", ep.pending());
             break;
         }
+        let _ = ep.wait_next_complete(remaining);
     }
     shared.streaming.store(false, Ordering::SeqCst);
     shared.queue.shutdown();
@@ -526,6 +531,8 @@ pub(crate) mod mock {
     pub(crate) struct MockTransport {
         pub(crate) calls: Mutex<Vec<ControlCall>>,
         pub(crate) bulk_calls: Mutex<Vec<BulkCall>>,
+        bulk_reader_running: std::sync::atomic::AtomicBool,
+        pub(crate) receiver_off_while_reading: std::sync::atomic::AtomicBool,
         write_responses: Mutex<VecDeque<Scripted>>,
         read_responses: Mutex<VecDeque<Scripted>>,
         bulk: Mutex<VecDeque<BulkRead>>,
@@ -589,6 +596,11 @@ pub(crate) mod mock {
                 data: buf.to_vec(),
                 timeout,
             });
+            if request == wire::RECEIVER_MODE && value == wire::RECEIVER_MODE_OFF
+                && self.bulk_reader_running.load(Ordering::SeqCst)
+            {
+                self.receiver_off_while_reading.store(true, Ordering::SeqCst);
+            }
             match self.next_write_response() {
                 None => Ok(buf.len()),
                 Some(Ok(bytes)) => Ok(bytes.len()),
@@ -654,6 +666,7 @@ pub(crate) mod mock {
             // stop; every other error/short transfer is transient (dropped
             // + kept going).
             let mut run = super::ErrorRun::default();
+            self.bulk_reader_running.store(true, Ordering::SeqCst);
             while shared.running() {
                 // Record the simulated transfer's C parameters for the
                 // wire-contract test.
@@ -670,6 +683,7 @@ pub(crate) mod mock {
             if run.total > 0 {
                 log::info!("airspy: stream tolerated {} transient transfer errors", run.total);
             }
+            self.bulk_reader_running.store(false, Ordering::SeqCst);
             shared.streaming.store(false, Ordering::SeqCst);
             shared.queue.shutdown();
         }

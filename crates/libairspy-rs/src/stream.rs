@@ -572,8 +572,9 @@ impl Device {
         Ok(())
     }
 
-    /// Stop streaming (`airspy_stop_rx`): request stop, switch the
-    /// receiver off, then join the worker threads.
+    /// Stop streaming and release the bulk reader before switching the
+    /// receiver off. This keeps the stop control request separate from
+    /// asynchronous USB cancellation.
     ///
     /// Like C, the receiver-off command is sent even when no stream is
     /// running — `airspy_stop_rx` does so unconditionally, which also
@@ -583,9 +584,8 @@ impl Device {
             return self.set_receiver_mode(ReceiverMode::Off);
         };
         workers.shared.stop_requested.store(true, Ordering::SeqCst);
-        let mode_result = self.set_receiver_mode(ReceiverMode::Off);
 
-        // kill_io_threads: clear flags, wake the consumer, join both.
+        // Wake the consumer and wait for the reader to cancel and drain bulk I/O.
         workers.shared.streaming.store(false, Ordering::SeqCst);
         workers.shared.queue.shutdown();
         if let Some(t) = workers.reader.take() {
@@ -594,9 +594,7 @@ impl Device {
         if let Some(t) = workers.consumer.take() {
             let _ = t.join();
         }
-        workers.shared.stop_requested.store(false, Ordering::SeqCst);
-
-        mode_result
+        self.set_receiver_mode(ReceiverMode::Off)
     }
 
     /// `airspy_is_streaming`: true between a successful
@@ -851,6 +849,7 @@ mod tests {
         assert!(device.is_streaming());
         device.stop_rx().expect("stop");
         assert!(!device.is_streaming());
+        assert!(!transport.receiver_off_while_reading.load(Ordering::SeqCst));
 
         // The unpacked end-to-end stream must record the unpacked
         // transfer geometry for every delivery.

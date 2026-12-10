@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- Airspy shutdown waits for bulk USB reads to cancel before sending receiver off.
+  Failures are logged. An unreadable Mini is no longer reported as an R2.
+
 ## [0.6.5] — 2026-12-05
 
 Recording no longer stops for good when a decoder has a bug: the part that panicked is reset and the rest records on.

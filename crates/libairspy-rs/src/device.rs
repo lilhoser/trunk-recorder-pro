@@ -632,7 +632,9 @@ impl Drop for Device {
         // interface 0. release_interface is a no-op for the nusb
         // transport — dropping the Arc'd Interface (with this Device)
         // releases the claim and closes the handle.
-        let _ = self.stop_rx();
+        if let Err(error) = self.stop_rx() {
+            log::warn!("airspy: receiver-off command failed during close: {error}");
+        }
         let _ = self.handle.release_interface(USB_INTERFACE);
     }
 }
