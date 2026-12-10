@@ -244,6 +244,7 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         call_num: info.call_num.unwrap_or(call.id) as u64,
         transmission_id: format!("{}-{}-{talker}-{}", info.short_name, call.talkgroup, ms(info.first_s.unwrap_or(call.start_s))),
         end_reason: call.end,
+        channel_assignment_start: if info.system_type == SystemKind::P25 { call.channel_assignment_start } else { None },
         freq: call.freq_hz,
         freq_error: info.freq_error_hz as i64,
         signal: info.reception.signal_db(),

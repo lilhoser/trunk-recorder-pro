@@ -72,6 +72,8 @@ struct Detail {
     site_id: u32,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trunk_recorder_plugin::known")]
     end_reason: Option<trunk_recorder_plugin::CallEnd>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trunk_recorder_plugin::known")]
+    channel_assignment_start: Option<trunk_recorder_plugin::ChannelAssignmentStart>,
     /// Fields of the record this version doesn't know.
     #[serde(skip_serializing_if = "Map::is_empty")]
     extra: Map<String, Value>,
@@ -98,6 +100,7 @@ pub fn call_values(row: &CallRow) -> Vec<V> {
         copies: r.copies.clone(),
         site_id: r.site_id,
         end_reason: r.end_reason,
+        channel_assignment_start: r.channel_assignment_start,
         extra: r.extra.clone(),
     };
     vec![
@@ -215,6 +218,7 @@ pub fn stored_call(r: &Row, at: usize, short_name: String, src_list: Vec<SrcEntr
         call_num: r.int(i(9)) as u64,
         transmission_id: r.text(i(10)),
         end_reason: detail.end_reason,
+        channel_assignment_start: detail.channel_assignment_start,
         freq: r.int(i(11)) as u64,
         freq_error: r.int(i(12)),
         signal: r.opt_real(i(13)),

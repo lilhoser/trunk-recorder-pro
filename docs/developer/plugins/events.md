@@ -96,6 +96,10 @@ What the SDK adds to `CallRecord`:
 
 Fields worth knowing:
 
+- **`channel_assignment_start`** is `grant` or `update` when a P25 call began
+  recording on the message that created it. It is absent for a continuation
+  file or a call whose assignment start is unverified. This field describes
+  the assignment, independently of the sample boundaries within the WAV.
 - **`patched_talkgroups`** is there only when the call's talkgroup was patched with others during
   the call: every talkgroup in the patch, its own included, ascending (empty when absent). A
   patched call is usually recorded on the patch's supergroup, which is often not in the talkgroup

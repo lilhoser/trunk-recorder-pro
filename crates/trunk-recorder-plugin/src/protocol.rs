@@ -540,6 +540,14 @@ pub struct CallFiles {
     pub m4a: Option<PathBuf>,
 }
 
+/// Which control-channel message created a P25 recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelAssignmentStart {
+    Grant,
+    Update,
+}
+
 /// A call's JSON, in Trunk Recorder's format: the `.json` file beside its
 /// audio. The recorder makes one of these for every call and writes it as
 /// it serialises (field order, flags as 0/1, levels to a tenth of a dB);
@@ -572,6 +580,10 @@ pub struct CallRecord {
     /// channel said it's over: TETRA), `stopped`. None: not said.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub end_reason: Option<crate::CallEnd>,
+    /// The message that created this P25 call. Absent for a continuation
+    /// file or when the recorder cannot establish the assignment start.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known")]
+    pub channel_assignment_start: Option<ChannelAssignmentStart>,
     /// Hz.
     pub freq: u64,
     /// How far off its channel the voice carrier came in, Hz (the mean over the call).
@@ -707,6 +719,7 @@ impl Default for CallRecord {
             call_num: 0,
             transmission_id: String::new(),
             end_reason: None,
+            channel_assignment_start: None,
             freq: 0,
             freq_error: 0,
             signal: None,

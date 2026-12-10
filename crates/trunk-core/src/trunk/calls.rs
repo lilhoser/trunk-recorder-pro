@@ -16,7 +16,7 @@ use super::patches::Patches;
 use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::{CipherId, VoiceKind};
 use crate::nxdn::Rate;
-use trunk_recorder_plugin::VoiceMode;
+use trunk_recorder_plugin::{ChannelAssignmentStart, VoiceMode};
 use crate::dsp::inband::subaudible::{Tone, ToneHeard};
 use crate::position::Position;
 
@@ -288,6 +288,8 @@ pub struct Call {
     pub duplex: bool,
     pub mode: bool,
     pub start_s: f64,
+    /// The control message that created this call, immutable on refresh.
+    pub channel_assignment_start: Option<ChannelAssignmentStart>,
     pub last_update_s: f64,
     /// When the recorder took in that update, by its own clock: the call
     /// timeout counts from here, as Trunk Recorder's does. A control
@@ -345,6 +347,7 @@ impl Call {
             duplex: false,
             mode: false,
             start_s,
+            channel_assignment_start: None,
             last_update_s: start_s,
             heard_s: now_s,
             last_audio_s: start_s,
@@ -384,6 +387,7 @@ impl Call {
             duplex,
             mode,
             start_s: _,
+            channel_assignment_start: _,
             last_update_s,
             heard_s: _,
             last_audio_s: _,
@@ -417,6 +421,8 @@ impl Call {
             duplex,
             mode,
             start_s: now_s,
+            // Reusing a channel for a new file does not establish a new grant.
+            channel_assignment_start: None,
             last_update_s: last_update_s.max(now_s),
             heard_s: now_s,
             last_audio_s: now_s,
@@ -1079,6 +1085,15 @@ impl CallManager {
             c.nac = Some(m.nac);
         }
         Self::admit(&mut c, &self.cfg, p, host);
+        // Hearing a grant does not establish a recorded start if no recorder
+        // was attached when this assignment arrived.
+        if c.recording {
+            c.channel_assignment_start = match m.kind {
+                MessageType::Grant | MessageType::UuVGrant | MessageType::PhoneGrant => Some(ChannelAssignmentStart::Grant),
+                MessageType::Update => Some(ChannelAssignmentStart::Update),
+                _ => None,
+            };
+        }
         ev.push(CallEvent::Start(c.clone()));
         self.calls.push(c);
     }
@@ -1103,6 +1118,7 @@ impl CallManager {
         if c.reason.is_some() && c.recording {
             host.release(c);
             c.recording = false;
+            c.channel_assignment_start = None;
         }
         match c.reason {
             // No audio to record, but its terminators' link control is in
@@ -1173,6 +1189,54 @@ mod tests {
     fn manager() -> Sys {
         let tgs = [(101, Talkgroup { number: 101, alpha_tag: "Fire Disp".into(), ..Default::default() })].into_iter().collect();
         Sys::new(CallConfig { record_unknown: false, ..Default::default() }, tgs)
+    }
+
+    #[test]
+    fn initial_grant_or_update_is_preserved_on_refresh_and_not_inherited_by_a_split() {
+        use crate::trunk::frames::FrameErrors;
+        use crate::trunk::record::{Reception, RecordedOn, SystemKind};
+        use crate::trunk::{SiteId, SystemId};
+
+        let errors = FrameErrors::default();
+        for (first, follow, expected, start_s) in [
+            (MessageType::Grant, MessageType::Update, ChannelAssignmentStart::Grant, 1.0),
+            (MessageType::Update, MessageType::Grant, ChannelAssignmentStart::Update, 5.0),
+        ] {
+            let mut m = manager();
+            let mut ev = Vec::new();
+            m.handle(&[msg(first, start_s, 101), msg(follow, start_s + 0.5, 101)], &mut Host, &mut ev);
+            assert_eq!(m.calls.len(), 1);
+            let call = &m.calls[0];
+            assert_eq!(call.channel_assignment_start, Some(expected));
+            let continued = call.continued(17, start_s + 1.0, vec![], CarriesOn::NewTransmission);
+            assert_eq!(continued.channel_assignment_start, None);
+
+            let (record, _) = call_record(call, &ConcludeInfo {
+                short_name: "p25-assignment-fixture",
+                system_type: SystemKind::P25,
+                system_id: SystemId(1),
+                site: "test",
+                site_id: SiteId(1),
+                epoch_ms_at_zero: 1_800_000_000_000.0,
+                audio_seconds: 0.7,
+                errors: &errors,
+                tones: &[],
+                patterns: &[],
+                signals: &[],
+                on: RecordedOn::default(),
+                end_s: start_s + 0.7,
+                units: None,
+                unit_tags: None,
+                freq_error_hz: 0,
+                reception: Reception::default(),
+                first_s: None,
+                call_num: None,
+                first_talker: None,
+            });
+            assert_eq!(record.channel_assignment_start, Some(expected));
+            let json = record.to_json();
+            println!("P25_ASSIGNMENT_FIXTURE={json}");
+        }
     }
 
     #[test]
