@@ -127,7 +127,40 @@ pub struct Transmissions {
     marks: Vec<(f64, usize)>,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct SavedSpan {
+    start: usize,
+    len: usize,
+    first: f64,
+    last: f64,
+    src: Option<u32>,
+}
+
 impl Transmissions {
+    /// Use the same decoder gaps and retained ranges as the saved audio.
+    /// Source changes alone never invent boundaries. Suppress ambiguous IDs.
+    pub(super) fn saved_spans(&self, len: usize, kept: Option<&[std::ops::Range<usize>]>, sources: &[super::calls::CallSource]) -> Vec<SavedSpan> {
+        let mut spans = Vec::new();
+        let mut offset = 0;
+        let ends = self.txs.iter().skip(1).map(|t| t.start).chain([len]);
+        for (tx, end) in self.txs.iter().zip(ends) {
+            let r = tx.start..end;
+            if r.is_empty() || kept.is_some_and(|ranges| !ranges.contains(&r)) {
+                continue;
+            }
+            let lo = self.marks.partition_point(|&(_, at)| at < r.start);
+            let hi = self.marks.partition_point(|&(_, at)| at < r.end);
+            if lo == hi || self.marks[lo].1 != r.start {
+                return Vec::new();
+            }
+            let mut ids = sources.iter().filter(|s| s.src != 0 && s.audio_pos.is_some_and(|p| r.contains(&p))).map(|s| s.src);
+            let src = ids.next().filter(|id| ids.all(|other| other == *id));
+            spans.push(SavedSpan { start: offset, len: r.len(), first: self.marks[lo].0, last: self.marks[hi-1].0, src });
+            offset += r.len();
+        }
+        if offset == kept.map_or(len, |ranges| ranges.iter().map(|r| r.len()).sum()) { spans } else { Vec::new() }
+    }
+
     /// Audio is about to be appended at `at` (the call's sample count), at time `t_s`.
     pub fn note(&mut self, at: usize, t_s: f64) {
         if self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) && self.txs.last().is_none_or(|x| x.start != at) {
@@ -414,6 +447,24 @@ mod tests {
     use super::super::calls::Voice;
 
     #[test]
+    fn saved_spans_follow_pcm_after_filtering() {
+        use super::super::calls::CallSource;
+        let mut t = Transmissions::default();
+        for (at, time) in [(0, 0.1), (160, 0.2), (320, 1.0), (480, 2.0), (640, 2.1)] {
+            t.note(at, time);
+        }
+        let src = |src, pos| CallSource { src, time_s: 0., audio_pos: Some(pos), ..Default::default() };
+        let ids = [src(1, 0), src(2, 320), src(3, 480), src(4, 640)];
+        let spans = t.saved_spans(800, Some(&[0..320, 480..800]), &ids);
+        assert_eq!(spans.len(), 2);
+        assert_eq!((spans[0].start, spans[0].len, spans[0].src), (0, 320, Some(1)));
+        assert_eq!((spans[1].start, spans[1].len, spans[1].src), (320, 320, None));
+        assert_eq!((spans[1].first, spans[1].last), (2.0, 2.1));
+        assert_eq!(t.saved_spans(800, None, &ids).len(), 3);
+        assert!(t.saved_spans(800, Some(&[]), &ids).is_empty());
+    }
+
+    #[test]
     fn tones_are_written_with_their_sender() {
         use super::super::calls::CallSource;
         use crate::dsp::inband::{Origin, ToneKind};
@@ -638,7 +689,7 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let rules = &cx.rules;
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
-    let Recorded { mut audio, frames, inband, reception, steady, .. } = rec;
+    let Recorded { mut audio, frames, inband, reception, steady, saved_spans, .. } = rec;
     let record_of = |call: &Call, audio_seconds: f64| {
         call_record(
             call,
@@ -688,6 +739,19 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     } else {
         loudness::gain(&mut audio, mbe::SAMPLE_RATE, gain_db);
     }
-    let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
+    let (mut record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
+    if cx.system_type == SystemKind::P25 && !saved_spans.is_empty() && saved_spans.iter().map(|s| s.len).sum::<usize>() == audio.len() {
+        let ms = |t: f64| (cx.epoch_ms_at_zero + t * 1000.).round() as i64;
+        let rows = saved_spans.iter().map(|s| {
+            let stats = frames.span_stats(s.start, s.start + s.len, audio.len());
+            serde_json::json!({
+                "start_sample": s.start, "sample_count": s.len, "source": s.src,
+                "first_ms": ms(s.first), "last_ms": ms(s.last),
+                "frames": stats.map(|f| f.0), "error_count": stats.map(|f| f.1), "bad_frames": stats.map(|f| f.2),
+            })
+        }).collect();
+        record.extra.insert("saved_transmissions".into(), serde_json::Value::Array(rows));
+        record.extra.insert("audio_normalized".into(), rules.normalize.into());
+    }
     Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio })
 }

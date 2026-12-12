@@ -117,6 +117,16 @@ impl CallFrames {
         self.errors.add(f);
     }
 
+    /// Frame counts for an exact interval of the retained audio, when aligned.
+    pub fn span_stats(&self, start: usize, end: usize, len: usize) -> Option<(usize, u64, usize)> {
+        let n = self.errors.frame_samples();
+        if len != self.stats.len() * n || !start.is_multiple_of(n) || !end.is_multiple_of(n) {
+            return None;
+        }
+        let stats = self.stats.get(start / n..end / n)?;
+        Some((stats.len(), stats.iter().filter_map(|f| f.errs.map(u64::from)).sum(), stats.iter().filter(|f| f.bad).count()))
+    }
+
     /// Frames so far.
     pub fn count(&self) -> usize {
         self.stats.len()
@@ -148,6 +158,17 @@ mod tests {
 
     fn frame(errs: u32, kind: Kind) -> VoiceFrame {
         VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs, erased: false, kind, tone: None }
+    }
+
+    #[test]
+    fn saved_span_uses_only_its_frames() {
+        let mut frames = CallFrames::default();
+        frames.push(&frame(5, Kind::Voice));
+        frames.push(&frame(2, Kind::Repeat));
+        let n = frames.errors.frame_samples();
+        assert_eq!(frames.span_stats(n, n*2, n*2), Some((1, 2, 1)));
+        assert_eq!(frames.span_stats(1, n*2, n*2), None);
+        assert_eq!(frames.span_stats(0, n, n*3), None);
     }
 
     #[test]

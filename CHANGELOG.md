@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- Saved P25 recordings expose transmission boundaries in the final WAV, the
+  effective normalization setting and frame statistics when available.
+
 - Airspy shutdown waits for bulk USB reads to cancel before sending receiver off.
   Failures are logged. An unreadable Mini is no longer reported as an R2.
 

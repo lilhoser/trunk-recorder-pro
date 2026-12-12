@@ -100,6 +100,17 @@ Fields worth knowing:
   recording on the message that created it. It is absent for a continuation
   file or a call whose assignment start is unverified. This field describes
   the assignment, independently of the sample boundaries within the WAV.
+- **`saved_transmissions`** is optional for P25. Each entry covers
+  `sample_count` samples starting at zero-based `start_sample` in the
+  final mono WAV. The decoder's transmission gaps delimit these ranges.
+  Removed transmissions leave no holes. `first_ms` and `last_ms` are
+  Unix timestamps of the first and last appended blocks. Use the sample
+  offsets for slicing. A single associated radio ID may appear in `source`
+  without proof that it came from voice frames. Missing or ambiguous
+  IDs are null. `frames`, `error_count` and `bad_frames` are null when
+  frame statistics cannot be aligned to the retained samples.
+- **`audio_normalized`** accompanies these ranges and reports the effective
+  normalization switch. Quiet or short recordings can pass through unchanged.
 - **`patched_talkgroups`** is there only when the call's talkgroup was patched with others during
   the call: every talkgroup in the patch, its own included, ascending (empty when absent). A
   patched call is usually recorded on the patch's supergroup, which is often not in the talkgroup

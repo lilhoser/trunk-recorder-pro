@@ -18,6 +18,8 @@ pub struct Recorded {
     pub frames: CallFrames,
     /// Where each transmission starts in `audio`.
     pub tx: Transmissions,
+    /// Transmission boundaries in the retained PCM, established before trim removes the marks.
+    pub(super) saved_spans: Vec<super::record::SavedSpan>,
     pub inband: InBand,
     /// How strong it came in.
     pub reception: Reception,
@@ -31,7 +33,7 @@ pub struct Recorded {
 
 impl Recorded {
     pub fn new(inband: InBandSpec) -> Self {
-        Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), inband: InBand::new(inband), reception: Reception::default(), steady: None, freq_error: (0.0, 0) }
+        Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), saved_spans: Vec::new(), inband: InBand::new(inband), reception: Reception::default(), steady: None, freq_error: (0.0, 0) }
     }
 
     /// Voice heard by air time `now_s`: `samples`, and (digital) the frames
@@ -86,7 +88,9 @@ impl Recorded {
     pub fn trim(&mut self, sources: &mut [CallSource], min_tx_s: f64) {
         self.finish();
         self.tx.place(sources, self.audio.len());
-        if let Some(ranges) = self.tx.kept(self.audio.len(), min_tx_s, SAMPLE_RATE) {
+        let ranges = self.tx.kept(self.audio.len(), min_tx_s, SAMPLE_RATE);
+        self.saved_spans = self.tx.saved_spans(self.audio.len(), ranges.as_deref(), sources);
+        if let Some(ranges) = ranges {
             // Kept audio before it (a source in a part left out starts where the next kept part does).
             let moved = |p: usize| ranges.iter().map(|r| p.clamp(r.start, r.end) - r.start).sum::<usize>();
             for s in sources.iter_mut() {
